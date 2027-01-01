@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Mission Soir">
+<meta name="theme-color" content="#f6f4ee">
+<title>Mission Soir</title>
+<style>
+:root{--bg:#f6f4ee;--ink:#232946;--card:#fff;--soft:#e9e6dc;--ok:#1f8a5b}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--ink);padding:16px 16px calc(90px + env(safe-area-inset-bottom));max-width:560px;margin:auto;line-height:1.4}
+h1{font-size:1.6rem;margin:4px 0 14px}h2{font-size:1.15rem;margin-bottom:10px}
+.card{background:var(--card);border-radius:20px;padding:16px;margin-bottom:16px;border-top:10px solid var(--c,var(--soft))}
+.k0{--c:#2563c9}.k1{--c:#c2570c}
+label{display:block;font-size:.85rem;margin:10px 0 4px;font-weight:600}
+input,select{width:100%;font:inherit;padding:12px;border:2px solid var(--soft);border-radius:12px;background:#fff;color:var(--ink)}
+button{font:inherit;font-weight:700;border:0;border-radius:14px;padding:12px 16px;background:var(--soft);color:var(--ink);cursor:pointer;min-height:48px}
+button:focus-visible,input:focus-visible{outline:4px solid #f2b705}
+.big{width:100%;font-size:1.5rem;padding:24px;background:var(--c,var(--ink));color:#fff}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.row>*{flex:1}
+.task{border-top:2px solid var(--soft);padding-top:8px;margin-top:12px}
+.rec{background:#b42318;color:#fff}
+.now{font-size:2rem;font-weight:800;text-align:center;margin:14px 0}
+.dots{display:flex;gap:8px;justify-content:center;margin-bottom:12px}
+.dot{width:34px;height:34px;border-radius:50%;background:var(--soft);display:grid;place-items:center;font-weight:800}
+.dot.on{background:var(--ok);color:#fff}
+.small{font-size:.85rem;opacity:.8}
+.done{font-size:1.8rem;font-weight:800;text-align:center;color:var(--ok);padding:20px 0}
+nav{position:fixed;left:0;right:0;bottom:0;background:#fff;display:flex;gap:6px;padding:8px 8px calc(8px + env(safe-area-inset-bottom));justify-content:center}
+nav button{flex:1;max-width:180px}nav button[aria-current=true]{background:var(--ink);color:#fff}
+table{width:100%;border-collapse:collapse;font-size:.9rem}td,th{padding:8px 4px;text-align:left;border-bottom:1px solid var(--soft)}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<nav>
+<button data-tab="soir">Ce soir</button>
+<button data-tab="prep">Préparer</button>
+<button data-tab="suivi">Suivi</button>
+</nav>
+<script>
+'use strict';
+const $app=document.getElementById('app');
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{alert("Impossible d'enregistrer sur ce téléphone (navigation privée ?)")}};
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const newKid=()=>({name:'',tasks:['Mettre le pyjama','Ranger les affaires','Préparer le cartable'].map(t=>({id:uid(),label:t}))});
+let cfg=load('ms_cfg',null)||{delay:3,kids:[newKid(),newKid()]};
+let history=load('ms_hist',[]);
+let session=load('ms_session',null);
+let tab=session?'soir':(cfg.kids.some(k=>k.name)?'soir':'prep');
+const saveCfg=()=>save('ms_cfg',cfg);
+
+// ---------- Voix enregistrées (IndexedDB, restent sur le téléphone) ----------
+let dbp;
+const db=()=>dbp||=new Promise((res,rej)=>{const r=indexedDB.open('mission-soir',1);r.onupgradeneeded=()=>r.result.createObjectStore('voix');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+async function idb(mode,fn){const d=await db();return new Promise((res,rej)=>{const t=d.transaction('voix',mode);const r=fn(t.objectStore('voix'));t.oncomplete=()=>res(r.result);t.onerror=()=>rej(t.error)})}
+const getClips=id=>idb('readonly',s=>s.get(id)).then(v=>v||[]).catch(()=>[]);
+const setClips=(id,v)=>idb('readwrite',s=>s.put(v,id));
+
+// ---------- Son ----------
+let ctx,queue=Promise.resolve(),gen=0;
+function unlockAudio(){
+  ctx||=new (window.AudioContext||window.webkitAudioContext)();
+  ctx.resume();
+  if(window.speechSynthesis)speechSynthesis.speak(new SpeechSynthesisUtterance(' '));
+}
+function chime(){return new Promise(res=>{
+  if(!ctx)return res();
+  [660,880].forEach((f,i)=>{const o=ctx.createOscillator(),g=ctx.createGain(),t=ctx.currentTime+i*.18;o.frequency.value=f;g.gain.setValueAtTime(.25,t);g.gain.exponentialRampToValueAtTime(.001,t+.3);o.connect(g).connect(ctx.destination);o.start(t);o.stop(t+.3)});
+  setTimeout(res,550);
+})}
+function tts(text){return new Promise(res=>{
+  if(!window.speechSynthesis)return res();
+  const u=new SpeechSynthesisUtterance(text);u.lang='fr-FR';u.onend=u.onerror=res;speechSynthesis.speak(u);setTimeout(res,8000);
+})}
+async function playBlob(blob){
+  const buf=await ctx.decodeAudioData(await blob.arrayBuffer());
+  await new Promise(res=>{const s=ctx.createBufferSource();s.buffer=buf;s.connect(ctx.destination);s.onended=res;s.start()});
+}
+// Les annonces passent une par une pour que les deux enfants ne se chevauchent pas
+function say(text,taskId,valid=()=>true){
+  const g=gen;
+  queue=queue.then(async()=>{
+    if(g!==gen||!valid())return;
+    await chime();
+    const clips=taskId?await getClips(taskId):[];
+    if(clips.length){try{await playBlob(clips[Math.random()*clips.length|0]);return}catch{}}
+    await tts(text);
+  }).catch(()=>{});
+}
+
+// ---------- Enregistrement ----------
+let recorder=null;
+async function record(taskId,btn){
+  if(recorder){recorder.stop();return}
+  if(!navigator.mediaDevices||!window.MediaRecorder){alert("L'enregistrement ne marche pas dans ce navigateur. Ouvre le lien dans Safari ou Chrome (adresse en https).");return}
+  let stream;
+  try{stream=await navigator.mediaDevices.getUserMedia({audio:true})}catch{alert('Autorise le micro pour enregistrer.');return}
+  const parts=[],r=new MediaRecorder(stream);recorder=r;
+  r.ondataavailable=e=>parts.push(e.data);
+  const stop=setTimeout(()=>r.state==='recording'&&r.stop(),10000);
+  r.onstop=async()=>{clearTimeout(stop);stream.getTracks().forEach(t=>t.stop());recorder=null;
+    const clips=await getClips(taskId);clips.push(new Blob(parts,{type:r.mimeType}));
+    try{await setClips(taskId,clips.slice(-3))}catch{alert("Enregistrement non sauvegardé.")}
+    render()};
+  r.start();btn.textContent='■ Arrêter';btn.className='rec';
+}
+
+// ---------- Soirée ----------
+let wake=null;
+async function keepAwake(){try{wake=await navigator.wakeLock?.request('screen')}catch{}}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&session){keepAwake();ctx?.resume()}});
+const announce=(k,again)=>{const t=k.tasks[k.i],i=k.i;if(t)say(again?`${k.name}, je te rappelle : ${t.label}`:`${k.name}, mission : ${t.label} !`,t.id,()=>k.i===i)};
+function start(){
+  const kids=cfg.kids.map((k,n)=>({n,name:k.name.trim(),tasks:k.tasks.filter(t=>t.label.trim()).map(t=>({...t})),i:0,relances:0,round:0,interventions:0,next:0})).filter(k=>k.name&&k.tasks.length);
+  if(!kids.length){alert('Écris au moins un prénom et une tâche dans « Préparer ».');return}
+  unlockAudio();keepAwake();
+  session={id:uid(),date:new Date().toISOString(),kids};
+  kids.forEach(k=>{k.next=Date.now()+cfg.delay*60000;announce(k)});
+  persist();render();
+}
+function persist(){
+  save('ms_session',session);
+  if(!session)return;
+  const row={id:session.id,date:session.date,kids:session.kids.map(k=>({name:k.name,relances:k.relances,interventions:k.interventions,done:k.i,total:k.tasks.length}))};
+  history=[row,...history.filter(h=>h.id!==row.id)].slice(0,60);save('ms_hist',history);
+}
+function done(k){
+  unlockAudio();
+  k.i++;k.round=0;k.next=Date.now()+cfg.delay*60000;
+  if(k.i>=k.tasks.length)say(`Bravo ${k.name}, mission accomplie !`);
+  else{say(`Bien joué ${k.name} !`);announce(k)}
+  persist();render();
+}
+setInterval(()=>{
+  if(!session)return;
+  let changed=false;
+  for(const k of session.kids){
+    if(k.i>=k.tasks.length||k.round>=3||Date.now()<k.next)continue;
+    k.round++;k.relances++;k.next=Date.now()+cfg.delay*60000;changed=true;
+    if(k.round<3)announce(k,true);else say(`${k.name}, demande un coup de main.`);
+  }
+  if(changed){persist();if(tab==='soir')render()}
+},1000);
+
+// ---------- Affichage ----------
+function el(tag,props={},...children){const e=Object.assign(document.createElement(tag),props);e.append(...children.filter(c=>c!=null));return e}
+const btn=(text,onclick,cls='')=>el('button',{type:'button',textContent:text,onclick,className:cls});
+
+function viewSoir(){
+  if(!session){
+    const names=cfg.kids.map(k=>k.name.trim()).filter(Boolean).join(' et ');
+    return [el('h1',{textContent:'Mission Soir'}),
+      el('div',{className:'card'},
+        el('p',{textContent:names?`Prêts, ${names} ? Allume l'enceinte et monte le son.`:'Commence par « Préparer » : prénoms, tâches et voix.'}),
+        el('div',{className:'row'},btn('Tester le son',()=>{unlockAudio();say('Le son fonctionne !')})),
+        el('div',{className:'row'},btn('Démarrer la mission',start,'big')))];
+  }
+  const out=[el('h1',{textContent:'Mission en cours'})];
+  for(const k of session.kids){
+    const card=el('section',{className:'card k'+k.n},el('h2',{textContent:k.name}),
+      el('div',{className:'dots'},...k.tasks.map((t,j)=>el('span',{className:'dot'+(j<k.i?' on':''),textContent:j<k.i?'★':j+1}))));
+    if(k.i>=k.tasks.length)card.append(el('div',{className:'done',textContent:'Mission accomplie !'}));
+    else card.append(
+      el('div',{className:'now',textContent:k.tasks[k.i].label}),
+      el('button',{type:'button',className:'big',textContent:"C'est fait ✓",onclick:()=>done(k)}),
+      el('div',{className:'row'},
+        btn('Réécouter',()=>{unlockAudio();announce(k)}),
+        btn(`Parent : j'ai aidé (${k.interventions})`,()=>{k.interventions++;persist();render()})),
+      el('p',{className:'small',textContent:k.round>=3?'Les rappels sont arrêtés : un adulte peut venir aider.':''}));
+    out.push(card);
+  }
+  out.push(el('div',{className:'row'},btn('Terminer la soirée',()=>{
+    if(!confirm('Terminer la soirée ?'))return;
+    gen++;speechSynthesis?.cancel();persist();session=null;save('ms_session',null);wake?.release().catch(()=>{});tab='suivi';render()})));
+  return out;
+}
+
+function viewPrep(){
+  const out=[el('h1',{textContent:'Préparer'})];
+  if(session)return [...out,el('p',{textContent:'Termine la soirée en cours pour modifier les tâches.'})];
+  cfg.kids.forEach((k,n)=>{
+    const card=el('section',{className:'card k'+n},el('label',{textContent:`Prénom de l'enfant ${n+1}`,htmlFor:'n'+n}),
+      el('input',{id:'n'+n,value:k.name,maxLength:20,oninput:e=>{k.name=e.target.value;saveCfg()}}));
+    k.tasks.forEach((t,j)=>{
+      const info=el('p',{className:'small'});
+      const rec=btn('● Enregistrer',e=>record(t.id,e.currentTarget));
+      const play=btn('▶ Écouter',()=>{unlockAudio();say(`${k.name}, mission : ${t.label} !`,t.id)});
+      const del=btn('Effacer la voix',async()=>{if(confirm('Effacer les voix de cette tâche ?')){await setClips(t.id,[]);render()}});
+      getClips(t.id).then(c=>info.textContent=c.length?`${c.length} voix enregistrée(s), jouées au hasard (3 max)`:'Aucune voix : le téléphone lira la tâche');
+      card.append(el('div',{className:'task'},
+        el('label',{textContent:`Tâche ${j+1}`,htmlFor:t.id}),
+        el('input',{id:t.id,value:t.label,maxLength:50,oninput:e=>{t.label=e.target.value;saveCfg()}}),
+        el('div',{className:'row'},rec,play,del),info));
+    });
+    out.push(card);
+  });
+  const sel=el('select',{id:'delay',onchange:e=>{cfg.delay=+e.target.value;saveCfg()}},...[1,2,3,5,10].map(m=>el('option',{value:m,textContent:`${m} min`,selected:m===cfg.delay})));
+  out.push(el('div',{className:'card'},el('label',{textContent:'Rappel si personne n’appuie, après',htmlFor:'delay'}),sel,
+    el('p',{className:'small',textContent:'3 rappels maximum par tâche. Garde le téléphone branché, écran allumé, avec cette page ouverte.'})));
+  return out;
+}
+
+function viewSuivi(){
+  const out=[el('h1',{textContent:'Suivi des soirées'})];
+  if(!history.length)return [...out,el('p',{textContent:'Les résultats apparaîtront après la première soirée.'})];
+  for(const h of history){
+    const table=el('table',{},el('tr',{},...['Enfant','Fait','Rappels','Aide'].map(t=>el('th',{textContent:t}))),
+      ...h.kids.map(k=>el('tr',{},...[k.name,`${k.done}/${k.total}`,k.relances,k.interventions].map(v=>el('td',{textContent:v})))));
+    out.push(el('div',{className:'card'},el('h2',{textContent:new Date(h.date).toLocaleString('fr-FR',{weekday:'long',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'})}),table,
+      el('div',{className:'row'},btn('Supprimer cette soirée',()=>{if(session?.id===h.id){alert('Soirée en cours.');return}if(confirm('Supprimer cette soirée ?')){history=history.filter(x=>x.id!==h.id);save('ms_hist',history);render()}}))));
+  }
+  return out;
+}
+
+function render(){
+  const y=scrollY;
+  $app.replaceChildren(...({soir:viewSoir,prep:viewPrep,suivi:viewSuivi})[tab]());
+  document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-current',b.dataset.tab===tab));
+  scrollTo(0,y);
+}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;render();scrollTo(0,0)});
+render();
+</script>
+</body>
+</html>
